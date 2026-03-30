@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>商品一覧 → カート → Stripe Checkout デモ</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      background: #f7f8fc;
+      color: #222;
+      margin: 0;
+      padding: 24px;
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 1100px;
+      margin: 0 auto;
+    }
+    h1 {
+      margin-top: 0;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 24px;
+    }
+    .card {
+      background: #fff;
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.08);
+    }
+    .products {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+    .product {
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .product h3 {
+      margin: 0 0 8px;
+    }
+    .price {
+      font-weight: bold;
+      margin: 8px 0 12px;
+    }
+    button {
+      background: #635bff;
+      color: #fff;
+      border: 0;
+      border-radius: 8px;
+      padding: 10px 14px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    button:hover {
+      background: #544cf5;
+    }
+    .cart-item {
+      display: grid;
+      grid-template-columns: 1fr auto auto auto;
+      gap: 8px;
+      align-items: center;
+      border-bottom: 1px solid #eee;
+      padding: 10px 0;
+    }
+    .cart-actions {
+      display: flex;
+      gap: 6px;
+    }
+    .small-btn {
+      background: #e5e7eb;
+      color: #111;
+      padding: 6px 10px;
+    }
+    .small-btn:hover {
+      background: #d1d5db;
+    }
+    .checkout-btn {
+      width: 100%;
+      margin-top: 16px;
+      padding: 14px;
+      font-size: 16px;
+    }
+    .muted {
+      color: #6b7280;
+      font-size: 13px;
+    }
+    .total {
+      font-size: 18px;
+      font-weight: bold;
+      margin-top: 12px;
+    }
+    @media (max-width: 900px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+      .products {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>商品一覧 → カート → Stripe Checkout デモ</h1>
+    <p class="muted">
+      カートはブラウザ内で保持し、支払い時に Cloudflare Functions で Checkout Session を作成します。
+    </p>
+
+    <div class="layout">
+      <section class="card">
+        <h2>商品一覧</h2>
+        <div id="products" class="products"></div>
+      </section>
+
+      <aside class="card">
+        <h2>カート</h2>
+        <div id="cart"></div>
+        <div id="total" class="total">合計: ¥0</div>
+        <button id="checkoutBtn" class="checkout-btn">支払いへ進む</button>
+        <p class="muted">
+          ※ Checkout 側でも数量変更できるように設定します。<br>
+          ※ 学習用のため在庫管理や会員管理は省略しています。
+        </p>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    // 商品マスタ（学習用に固定）
+    const PRODUCTS = [
+      { id: "coffee", name: "コーヒー", price: 450 },
+      { id: "sandwich", name: "サンドイッチ", price: 780 },
+      { id: "cake", name: "ケーキ", price: 620 }
+    ];
+
+    // カート: { productId: quantity }
+    const cart = {};
+
+    function formatYen(value) {
+      return "¥" + value.toLocaleString("ja-JP");
+    }
+
+    function renderProducts() {
+      const productsEl = document.getElementById("products");
+      productsEl.innerHTML = "";
+
+      PRODUCTS.forEach(product => {
+        const div = document.createElement("div");
+        div.className = "product";
+        div.innerHTML = `
+          <h3>${product.name}</h3>
+          <div class="price">${formatYen(product.price)}</div>
+          <button data-id="${product.id}">カートに入れる</button>
+        `;
+        div.querySelector("button").addEventListener("click", () => {
+          addToCart(product.id);
+        });
+        productsEl.appendChild(div);
+      });
+    }
+
+    function addToCart(productId) {
+      cart[productId] = (cart[productId] || 0) + 1;
+      renderCart();
+    }
+
+    function changeQty(productId, delta) {
+      if (!cart[productId]) return;
+      cart[productId] += delta;
+      if (cart[productId] <= 0) {
+        delete cart[productId];
+      }
+      renderCart();
+    }
+
+    function renderCart() {
+      const cartEl = document.getElementById("cart");
+      const totalEl = document.getElementById("total");
+      cartEl.innerHTML = "";
+
+      const entries = Object.entries(cart);
+
+      if (entries.length === 0) {
+        cartEl.innerHTML = "<p class='muted'>カートは空です。</p>";
+        totalEl.textContent = "合計: ¥0";
+        return;
+      }
+
+      let total = 0;
+
+      entries.forEach(([productId, qty]) => {
+        const product = PRODUCTS.find(p => p.id === productId);
+        const subtotal = product.price * qty;
+        total += subtotal;
+
+        const row = document.createElement("div");
+        row.className = "cart-item";
+        row.innerHTML = `
+          <div>
+            <div><strong>${product.name}</strong></div>
+            <div class="muted">${formatYen(product.price)} × ${qty}</div>
+          </div>
+          <div>${formatYen(subtotal)}</div>
+          <div class="cart-actions">
+            <button class="small-btn" data-action="minus">−</button>
+            <button class="small-btn" data-action="plus">＋</button>
+          </div>
+          <div>
+            <button class="small-btn" data-action="remove">削除</button>
+          </div>
+        `;
+
+        row.querySelector('[data-action="minus"]').addEventListener("click", () => changeQty(productId, -1));
+        row.querySelector('[data-action="plus"]').addEventListener("click", () => changeQty(productId, 1));
+        row.querySelector('[data-action="remove"]').addEventListener("click", () => {
+          delete cart[productId];
+          renderCart();
+        });
+
+        cartEl.appendChild(row);
+      });
+
+      totalEl.textContent = "合計: " + formatYen(total);
+    }
+
+    async function goCheckout() {
+      const items = Object.entries(cart).map(([productId, quantity]) => ({
+        productId,
+        quantity
+      }));
+
+      if (items.length === 0) {
+        alert("カートが空です。");
+        return;
+      }
+
+      const res = await fetch("/create-checkout-session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ items })
+      });
+
+      const data = await res.json();
+
+      if (data.url) {
+        window.location.href = data.url;
+      } else {
+        console.error(data);
+        alert("Checkout Session の作成に失敗しました。");
+      }
+    }
+
+    document.getElementById("checkoutBtn").addEventListener("click", goCheckout);
+
+    renderProducts();
+    renderCart();
+  </script>
+</body>
+</html>
